@@ -459,6 +459,15 @@
     padding: 8px 10px;
     border-bottom: 1px solid var(--border);
   }
+  .seats-select {
+    padding: 4px 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 13px;
+    font-family: inherit;
+    background: #fff;
+    cursor: pointer;
+  }
   .reg-empty {
     color: var(--text-muted);
     font-size: 13px;
@@ -1107,6 +1116,7 @@
     badge.textContent = taken + " / " + TOTAL_SEATS + " places prises";
 
     const list = getRegList(matchId);
+    const remaining = Math.max(0, TOTAL_SEATS - taken);
 
     let html = '<div class="admin-actions-row">' +
       '<button class="btn btn-secondary btn-export" data-match="' + matchId + '">Exporter CSV (ce match)</button>' +
@@ -1119,12 +1129,18 @@
         "<th>Prénom</th><th>Nom</th><th>Entreprise</th><th>E-mail</th><th>Places</th><th>Inscrit le</th><th></th>" +
         "</tr></thead><tbody>";
       list.forEach(function (r) {
+        const seats = r.seats || 0;
+        const maxSeats = Math.min(TOTAL_SEATS, seats + remaining);
+        let options = "";
+        for (let i = 1; i <= maxSeats; i++) {
+          options += '<option value="' + i + '"' + (i === seats ? " selected" : "") + ">" + i + "</option>";
+        }
         html += "<tr>" +
           "<td>" + escapeHtml(r.firstName || "") + "</td>" +
           "<td>" + escapeHtml(r.lastName || "") + "</td>" +
           "<td>" + escapeHtml(r.company || "") + "</td>" +
           "<td>" + escapeHtml(r.email || "") + "</td>" +
-          "<td>" + (r.seats || 0) + "</td>" +
+          '<td><select class="seats-select" data-match="' + matchId + '" data-key="' + r._key + '" data-seats="' + seats + '">' + options + "</select></td>" +
           "<td>" + formatTimestamp(r.timestamp) + "</td>" +
           '<td><button class="btn-ghost btn-delete-reg" data-match="' + matchId + '" data-key="' + r._key + '" data-seats="' + (r.seats || 0) + '">Supprimer</button></td>' +
           "</tr>";
@@ -1151,6 +1167,50 @@
       }
     }
   });
+
+  matchBlocksEl.addEventListener("change", function (e) {
+    const sel = e.target.closest(".seats-select");
+    if (!sel) return;
+    const matchId = sel.getAttribute("data-match");
+    const key = sel.getAttribute("data-key");
+    const oldSeats = parseInt(sel.getAttribute("data-seats"), 10) || 0;
+    const newSeats = parseInt(sel.value, 10);
+    if (newSeats === oldSeats) return;
+
+    const msg = newSeats < oldSeats
+      ? "Passer cette inscription de " + oldSeats + " à " + newSeats + " place(s) ? " + (oldSeats - newSeats) + " place(s) seront libérées."
+      : "Passer cette inscription de " + oldSeats + " à " + newSeats + " places ? " + (newSeats - oldSeats) + " place(s) supplémentaire(s) seront réservées.";
+    if (!confirm(msg)) {
+      sel.value = String(oldSeats);
+      return;
+    }
+    sel.disabled = true;
+    updateRegistrationSeats(matchId, key, oldSeats, newSeats);
+  });
+
+  function updateRegistrationSeats(matchId, key, oldSeats, newSeats) {
+    const delta = newSeats - oldSeats;
+    const takenRef = db.ref("matches/" + matchId + "/taken");
+
+    takenRef.transaction(function (current) {
+      const next = (current || 0) + delta;
+      if (next > TOTAL_SEATS) return; // abort : plus assez de places libres
+      return Math.max(0, next);
+    }).then(function (result) {
+      if (!result.committed) {
+        throw new Error("Il ne reste pas assez de places libres sur ce match.");
+      }
+      return db.ref("registrations/" + matchId + "/" + key + "/seats").set(newSeats)
+        .catch(function (writeErr) {
+          return takenRef.transaction(function (current) {
+            return Math.max(0, (current || 0) - delta);
+          }).then(function () { throw writeErr; });
+        });
+    }).catch(function (err) {
+      alert("Modification impossible : " + err.message);
+      refreshAdminMatchBlock(matchId);
+    });
+  }
 
   function deleteRegistration(matchId, key, seats) {
     const updates = {};
